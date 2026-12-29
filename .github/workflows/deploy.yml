@@ -1,0 +1,50 @@
+name: Deploy bluff-bridge
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bluff-bridge-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'metahwi/bluff-bridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: hamahama-production
+      url: https://hamahama.net
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Publish this version without modifying domains or triggers
+        working-directory: apps/server
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BLUFF_BRIDGE_DEPLOY_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing account ID}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing Worker token}"
+          output=$(mktemp)
+          trap 'rm -f "$output"' EXIT
+          WRANGLER_OUTPUT_FILE_PATH="$output" npx --no-install wrangler versions upload --keep-vars --message "main $GITHUB_SHA"
+          id=$(jq -er 'select(.type == "version-upload" and .worker_name == "bluff-bridge") | .version_id' "$output")
+          [[ "$id" =~ ^[0-9a-fA-F-]{36}$ ]]
+          npx --no-install wrangler versions deploy "$id@100%" --yes --message "main $GITHUB_SHA"
