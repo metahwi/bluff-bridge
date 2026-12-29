@@ -1,5 +1,7 @@
 // 관리자 페이지의 '한눈에 보기': 지금 이 순간의 현황과 최근 14일의 흐름을 한 화면에 모은다.
-import { useState } from 'react';
+import type { GameEvent, PlayerView } from '@bluff-bridge/engine';
+import { Forbidden, api } from './api.ts';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ago, useLoad, when } from './api.ts';
 
@@ -231,6 +233,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 export function BirdsEye({ onForbidden }: { onForbidden: () => void }) {
+  const [watch, setWatch] = useState<string | null>(null);
   // 지금 현황은 10초마다, 추이는 1분마다 새로 읽는다.
   const live = useLoad<Live>('live', onForbidden, 10_000);
   const trends = useLoad<Trends>('trends', onForbidden, 60_000);
@@ -273,6 +276,7 @@ export function BirdsEye({ onForbidden }: { onForbidden: () => void }) {
             <span>매칭 대기 (빠른 / 순위전)</span>
           </div>
         </div>
+        {watch && <Watch key={watch} code={watch} close={() => setWatch(null)} onForbidden={onForbidden} />}
         {L.rooms.length === 0 ? (
           <p className="admEmpty">지금 열려 있는 방이 없어요.</p>
         ) : (
@@ -281,6 +285,7 @@ export function BirdsEye({ onForbidden }: { onForbidden: () => void }) {
               <thead>
                 <tr>
                   <th>방</th>
+                  <th>관전</th>
                   <th>종류</th>
                   <th>상태</th>
                   <th>사람</th>
@@ -293,6 +298,14 @@ export function BirdsEye({ onForbidden }: { onForbidden: () => void }) {
                 {L.rooms.map((r) => (
                   <tr key={r.code}>
                     <td>{r.code}</td>
+                    <td>
+                      {r.status === 'playing' ? (
+                        <button type="button" aria-pressed={watch === r.code}
+                          onClick={() => setWatch(watch === r.code ? null : r.code)}>
+                          {watch === r.code ? '닫기' : '관전'}
+                        </button>
+                      ) : '–'}
+                    </td>
                     <td>{modeLabel(r.mode)}</td>
                     <td>{STATUS[r.status] ?? r.status}</td>
                     <td>
@@ -406,5 +419,131 @@ export function BirdsEye({ onForbidden }: { onForbidden: () => void }) {
         </Section>
       </div>
     </div>
+  );
+}
+
+interface Snapshot {
+  startedAt: number;
+  game: PlayerView;
+  events: GameEvent[];
+  online: boolean[];
+  remainingMs: number | null;
+}
+
+function describePlay(event: GameEvent, g: PlayerView) {
+  const name = (i: number) => g.players[i]?.name ?? '?';
+  switch (event.type) {
+    case 'rolled': return name(event.player) + ' 주사위 굴림';
+    case 'claimed': return name(event.player) + ' ' + event.value + '칸 선언';
+    case 'replied': return name(event.player) + ' 선택 완료';
+    case 'accepted': return '모두 믿음 → ' + name(event.roller) + ' ' + event.steps + '칸 전진';
+    case 'challenged': return name(event.challenger) + ' 의심 ' + (event.truth ? '실패' : '성공')
+      + ' (선언 ' + event.claim + ', 실제 ' + (event.die || '꽝') + ') / ' + name(event.fallen) + ' 말 잃음';
+    case 'finished': return name(event.player) + ' 완주';
+    case 'out': return name(event.player) + ' 남은 말 없음';
+    case 'forfeit': return name(event.player) + ' 기권';
+    case 'over': return name(event.winner) + ' 승리';
+  }
+}
+
+function Watch({ code, close, onForbidden }: { code: string; close: () => void; onForbidden: () => void }) {
+  const [data, setData] = useState<Snapshot | null>(null);
+  const [status, setStatus] = useState('연결 중…');
+  useEffect(() => {
+    let timer: number | undefined;
+    let active: AbortController | undefined;
+    let startedAt: number | undefined;
+    let ended = false;
+    function stop() {
+      window.clearTimeout(timer);
+      active?.abort();
+    }
+    async function poll() {
+      stop();
+      if (ended || document.hidden) return;
+      const controller = new AbortController();
+      active = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const { snapshot } = await api<{ snapshot: Snapshot | null }>('live/' + code + '/watch', {
+          signal: controller.signal, cache: 'no-store',
+        });
+        if (controller.signal.aborted) return;
+        if (!snapshot || (startedAt !== undefined && snapshot.startedAt !== startedAt)) {
+          ended = true;
+          setData(null);
+          setStatus('관전하던 판이 끝났습니다.');
+          return;
+        }
+        startedAt = snapshot.startedAt;
+        ended = snapshot.game.phase === 'over';
+        setData(snapshot);
+        setStatus(ended ? '경기 종료' : '');
+      } catch (error) {
+        if (active !== controller) return;
+        if (error instanceof Forbidden) {
+          ended = true;
+          onForbidden();
+          return;
+        }
+        setStatus('연결 지연, 다시 연결 중…');
+      } finally {
+        window.clearTimeout(timeout);
+        if (active === controller && !ended && !document.hidden) timer = window.setTimeout(poll, 1000);
+      }
+    }
+    function refresh() {
+      active?.abort();
+      active = undefined;
+      void poll();
+    }
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      stop();
+      active = undefined;
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [code, onForbidden]);
+
+  const g = data?.game;
+  const phase = { roll: '주사위 대기', claim: '선언 대기', respond: '응답 대기', over: '종료' };
+  return (
+    <section className="admWatch" aria-label="실시간 관전">
+      <div className="admWatchHead">
+        <strong>{code} 관전</strong>
+        <span role="status">{status || 'LIVE'}</span>
+        <button className="admGhost" type="button" onClick={close}>관전 종료</button>
+      </div>
+      {data && g && <>
+        <div className="admWatchHead">
+          <b>{g.round}턴</b>
+          {g.phase === 'over'
+            ? <strong>{g.winner === null ? '종료' : g.players[g.winner]?.name + ' 승리'}</strong>
+            : <><b>{g.players[g.turn]?.name}</b>{phase[g.phase]}
+              {g.claim !== null && <strong>{g.claim}칸 선언</strong>}
+              {!status && data.remainingMs !== null && <span>남은 시간 {Math.ceil(data.remainingMs / 1000)}초</span>}
+            </>}
+        </div>
+        {g.players.map((p, i) => (
+          <div key={i} className="admLane">
+            <div className="admWatchHead">
+              <b>{i + 1}. {p.name}</b>
+              {p.gone ? '기권' : !data.online[i] ? '연결 끊김' : g.phase === 'over' ? '' :
+                i === g.turn ? '현재 차례' : g.replies[i] ? '선택 완료' : ''}
+              <span>완주 {p.finished}/{g.rules.finishesToWin}　대기 {p.reserve}　잃은 말 {p.lost}</span>
+            </div>
+            <div className="admTrack" aria-label={p.pos === null ? '말 없음' : p.pos + '칸'}>
+              {Array.from({ length: g.rules.bridgeLength + 1 }, (_, j) => (
+                <span key={j} aria-current={p.pos === j ? 'step' : undefined}>{j || '출발'}</span>
+              ))}
+              <span>도착</span>
+            </div>
+          </div>
+        ))}
+        <div aria-live="polite">{data.events.map((e, i) => <div key={i}>{describePlay(e, g)}</div>)}</div>
+        <small>읽기 전용 / 비공개 주사위와 응답은 표시하지 않습니다.</small>
+      </>}
+    </section>
   );
 }

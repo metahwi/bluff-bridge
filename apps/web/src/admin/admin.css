@@ -130,3 +130,13 @@ main.adm.wide { max-width: 1320px; }
   .admThread li .say { grid-column: 2 / -1; }
   .admThread li button { visibility: visible; }
 }
+
+.admWatch { margin: 12px 0; padding: 14px; background: #fff; border: 1px solid #a2cdb7; border-radius: 10px; overflow-wrap: anywhere; }
+.admWatchHead { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; margin-bottom: 8px; }
+.admWatchHead > button, .admWatchHead > span:last-child { margin-left: auto; }
+.admWatchHead strong, .admWatchHead [role=status] { color: #146340; }
+.admLane { padding: 10px 0; border-top: 1px solid #e5e9ee; font-size: 13px; }
+.admTrack { display: flex; gap: 3px; }
+.admTrack span { flex: 1; text-align: center; background: #edf1f5; color: #475568; line-height: 28px; border-radius: 5px; font-size: clamp(10px, 2.7vw, 13px); white-space: nowrap; }
+.admTrack span[aria-current] { background: #146340; color: white; font-weight: 700; }
+.admWatch small { display: block; margin-top: 8px; color: #596575; }
