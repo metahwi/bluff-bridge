@@ -4,6 +4,8 @@
 //  - 사람: 관리자 암호(ADMIN_PASSWORD)로 로그인하면 12시간짜리 쿠키를 받는다. 게임 계정과는 별개다.
 //  - 스크립트: Authorization: Bearer <ADMIN_TOKEN> (배포 점검용).
 // 둘 다 설정돼 있지 않으면 아무도 들어올 수 없다.
+import { ROOM_CODE } from '@bluff-bridge/protocol';
+import { roomStub } from './codes.ts';
 import { Hono } from 'hono';
 import { getMigrations } from 'better-auth/db/migration';
 import { PLACEMENT_GAMES, RATING_START, tierOf } from '@bluff-bridge/engine';
@@ -134,6 +136,13 @@ admin.get('/session', async (c) => c.json({ admin: await isAdmin(c.env, c.req.ra
 admin.use('*', async (c, next) => {
   if (!(await isAdmin(c.env, c.req.raw))) return c.json({ error: 'forbidden' }, 403);
   await next();
+});
+
+// 요청마다 위의 관리자 인증을 거친다. 외부 요청의 경로, 헤더, 본문은 방에 전달하지 않는다.
+admin.get('/live/:code/watch', async (c) => {
+  const code = c.req.param('code');
+  if (!ROOM_CODE.test(code)) return c.json({ error: '잘못된 방 코드입니다.' }, 400);
+  return roomStub(c.env, code).fetch('https://room/watch');
 });
 
 /** DB 테이블을 만든다. 로컬에서는 처음 한 번, 운영에서는 배포할 때 실행한다. */

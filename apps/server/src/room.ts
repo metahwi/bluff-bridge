@@ -359,6 +359,20 @@ export class GameRoom extends DurableObject<Env> {
       return Response.json({ code: opts.code });
     }
 
+    // 관리자 API 전용 내부 경로. 소켓 연결이나 자리 배정 없이 공개 정보만 읽는다.
+    if (url.pathname === '/watch' && request.method === 'GET') {
+      const room = await this.load();
+      const snapshot = room?.game && room.status !== 'lobby' ? {
+        startedAt: room.startedAt ?? 0,
+        game: viewFor(room.game, null),
+        events: room.events.map((event) => viewEvent(event, null)),
+        online: room.seats.map((seat) => seat.offlineSince === null),
+        remainingMs: room.status === 'playing' && room.deadline !== null
+          ? Math.max(0, room.deadline - Date.now()) : null,
+      } : null;
+      return Response.json({ snapshot }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+
     if (url.pathname === '/info') {
       const room = await this.load();
       if (!room) return Response.json({ exists: false }, { status: 404 });
